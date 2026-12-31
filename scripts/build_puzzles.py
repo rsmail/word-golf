@@ -21,7 +21,7 @@ def generate(words, vectors, holes):
         indices=np.lexsort((np.arange(len(words)), -similarities))
         ranks=np.empty(len(words),dtype=np.uint16 if len(words)<=65536 else np.uint32)
         ranks[indices]=np.arange(len(words),dtype=ranks.dtype)
-        outputs.append({k:v for k,v in hole.items() if k in ('id','par','hint','startWord','target')} | {'ranks':ranks.tolist()})
+        outputs.append({k:v for k,v in hole.items() if k in ('id','par','hint','startWord','target','maxScore','extraHints','hintCapPolicy')} | {'ranks':ranks.tolist()})
     return outputs
 
 def main():
@@ -43,6 +43,8 @@ def main():
         parser.error('Approval requires per-date hole partitioning not yet implemented; cannot publish')
     ranked=generate(words,vectors,holes)
     package={"mode":"real-unreviewed","scoringVersion":"glove-rank-v1","vocabulary":words,"holes":ranked,"dates":dates}
+    if "rulesVersion" in curated:
+        package["rulesVersion"] = curated["rulesVersion"]
     args.out.parent.mkdir(parents=True,exist_ok=True)
     payload=json.dumps(package,separators=(',',':'))
     args.out.write_text(payload)

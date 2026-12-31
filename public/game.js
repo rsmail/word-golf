@@ -21,37 +21,122 @@ export function landing(distance) {
   // 350 yd at (180, 358), 0 yd at (180, 65): identical distance => identical radius.
   return { x: 180, y: 65 + (safe / MAX_YARDS) * 293 };
 }
+
 export function newHole(meta) {
-  return {courseId:meta.courseId, holeId:meta.id, scoringVersion:meta.scoringVersion, status:'playing', history:[], currentDistance:meta.startYards, currentRank:meta.startRank, bestGuess:null, startedAt:new Date().toISOString(), finishedAt:null};
+  return {
+    courseId: meta.courseId, holeId: meta.id, scoringVersion: meta.scoringVersion,
+    rulesVersion: meta.rulesVersion, status: 'playing', endedReason: null,
+    history: [], hints: [], score: 0, target: null,
+    currentDistance: meta.startYards, currentRank: meta.startRank, bestGuess: null
+  };
 }
+
+function finish(state, status, endedReason, score = state.score) {
+  return {...state, status, endedReason, score};
+}
+
 export function applyShot(state, meta, shot) {
-  if (state.status !== 'playing') return state;
-  const word=normalize(shot.word);
-  if (word===meta.startWord || state.history.some(g=>g.word===word)) return state;
-  const oldRank=state.currentRank;
-  const feedback=shot.rank < oldRank ? 'Closer' : shot.rank > oldRank ? 'Farther' : 'Same distance';
-  const entry={word,rank:shot.rank,yards:shot.yards,feedback};
-  const history=[...state.history,entry];
-  const solved=shot.solved;
-  const bestGuess=!state.bestGuess || shot.rank < state.bestGuess.rank ? entry : state.bestGuess;
-  const dnf=!solved && history.length >= MAX_STROKES;
-  return {...state,history,currentDistance:shot.yards,currentRank:shot.rank,bestGuess,status:solved?'solved':dnf?'dnf':'playing',finishedAt:solved||dnf?new Date().toISOString():null};
+  if (state.status !== 'playing' || !shot || validate(shot.word)) return state;
+  const word = normalize(shot.word);
+  if (word === meta.startWord || state.history.some(guess => guess.word === word)) return state;
+  const {rank} = shot;
+  if (!Number.isInteger(rank) || rank < 0 || rank >= meta.vocabSize ||
+      !Number.isFinite(shot.yards) || Math.abs(yards(rank, meta.vocabSize) - shot.yards) > 0.001) return state;
+
+  const feedback = rank < state.currentRank ? 'Closer' : rank > state.currentRank ? 'Farther' : 'Same distance';
+  const entry = {word, rank, yards: shot.yards, feedback};
+  const next = {
+    ...state, history: [...state.history, entry], score: state.score + 1,
+    currentDistance: shot.yards, currentRank: rank,
+    bestGuess: !state.bestGuess || rank < state.bestGuess.rank ? entry : state.bestGuess
+  };
+  if (rank === 0) return finish(next, 'solved', 'exact-guess');
+  if (next.score === meta.maxScore) return finish(next, 'capped', 'score-cap');
+  return next;
 }
-export function recover(meta, saved) {
-  if (!saved || saved.courseId!==meta.courseId || saved.holeId!==meta.id || saved.scoringVersion!==meta.scoringVersion || !Array.isArray(saved.history) || saved.history.length>MAX_STROKES || !['playing','solved','dnf'].includes(saved.status)) return newHole(meta);
-  let result=newHole(meta);
-  const used=new Set([meta.startWord]);
-  for(const shot of saved.history){
-    if(!shot || validate(shot.word) || used.has(shot.word) || !Number.isInteger(shot.rank) || shot.rank<0 || shot.rank>=meta.vocabSize || !Number.isFinite(shot.yards) || Math.abs(yards(shot.rank,meta.vocabSize)-shot.yards)>0.001) return newHole(meta);
-    used.add(shot.word); result=applyShot(result,meta,{...shot,solved:shot.rank===0});
+
+export function nextHintIndex(state, meta) {
+  if (state.status !== 'playing' || state.history.length < meta.par || state.hints.length >= meta.hintCount) return null;
+  if (meta.hintCapPolicy === 'reserve-shot' && state.score + 1 >= meta.maxScore) return null;
+  return state.hints.length + 1;
+}
+
+export function buyHint(state, meta, hint) {
+  const index = nextHintIndex(state, meta);
+  if (index === null || hint?.index !== index || typeof hint.text !== 'string' || !hint.text.trim()) return state;
+  const purchase = {index, text: hint.text, afterGuesses: state.history.length};
+  const next = {...state, hints: [...state.hints, purchase], score: state.score + 1};
+  return next.score === meta.maxScore ? finish(next, 'capped', 'hint-cap') : next;
+}
+
+export function pickup(state, meta) {
+  return state.status === 'playing' ? finish(state, 'capped', 'voluntary-pickup', meta.maxScore) : state;
+}
+
+export function recordTarget(state, target) {
+  if (state.status !== 'capped' || validate(target)) return state;
+  return {...state, target: normalize(target)};
+}
+
+export function recover(meta, saved, {legacy = false} = {}) {
+  const initial = newHole(meta);
+  if (!saved || saved.courseId !== meta.courseId || saved.holeId !== meta.id ||
+      saved.scoringVersion !== meta.scoringVersion || !Array.isArray(saved.history) ||
+      saved.history.length > meta.maxScore) return initial;
+  if (legacy && !['playing', 'solved'].includes(saved.status)) return initial;
+  if (!legacy && (saved.rulesVersion !== meta.rulesVersion || !Array.isArray(saved.hints) ||
+      saved.hints.length > meta.hintCount)) return initial;
+
+  const hints = legacy ? [] : saved.hints;
+  let state = initial;
+  let hintCursor = 0;
+  for (let shots = 0; shots <= saved.history.length; shots++) {
+    if (shots > 0) {
+      const next = applyShot(state, meta, saved.history[shots - 1]);
+      if (next === state) return initial;
+      state = next;
+    }
+    while (hints[hintCursor]?.afterGuesses === shots) {
+      const next = buyHint(state, meta, hints[hintCursor++]);
+      if (next === state) return initial;
+      state = next;
+    }
   }
-  if(saved.status==='dnf' && result.status==='playing') result={...result,status:'dnf',finishedAt:saved.finishedAt||new Date().toISOString()};
-  return {...result,startedAt:typeof saved.startedAt==='string'?saved.startedAt:result.startedAt};
+  if (hintCursor !== hints.length) return initial;
+  if (!legacy && saved.endedReason === 'voluntary-pickup') state = pickup(state, meta);
+  if (saved.status !== state.status || (!legacy && saved.endedReason !== state.endedReason)) return initial;
+  return recordTarget(state, saved.target);
 }
-export function shareText(course,states,url) {
-  const lines=[`WORD LINKS · ${course.date} ⛳`, course.mode==='synthetic-fixture'?'DEMO / SYNTHETIC SCORES':'DAILY COURSE'];
-  course.holes.forEach((h,i)=>{ const s=states[h.id]; lines.push(`H${i+1}  ${s?.status==='solved'?`${scoreLabel(s.history.length,h.par)} (${s.history.length}/${h.par})` : s?.status==='dnf'?'DNF': 'Not finished'}`); });
-  if(course.holes.every(h=>states[h.id]?.status==='solved')) {const strokes=course.holes.reduce((n,h)=>n+states[h.id].history.length,0); const par=course.holes.reduce((n,h)=>n+h.par,0);lines.push(`${strokes} strokes · ${strokes-par>0?'+':''}${strokes-par}`);} else lines.push('Course incomplete');
-  if(url) lines.push(url);
+
+export function activeHoleIndex(course, states) {
+  const index = course.holes.findIndex(hole => states[hole.id]?.status !== 'solved' && states[hole.id]?.status !== 'capped');
+  return index === -1 ? course.holes.length - 1 : index;
+}
+
+export function roundScore(course, states) {
+  if (course.holes.some(hole => states[hole.id]?.status !== 'solved' && states[hole.id]?.status !== 'capped')) return null;
+  const strokes = course.holes.reduce((total, hole) => total + states[hole.id].score, 0);
+  const par = course.holes.reduce((total, hole) => total + hole.par, 0);
+  return {strokes, par, relative: strokes - par};
+}
+
+export function relativeScore(value) {
+  return value > 0 ? '+' + value : String(value);
+}
+
+export function shareText(course, states, url) {
+  const label = course.mode === 'synthetic-fixture' ? 'DEMO / SYNTHETIC SCORES'
+    : course.mode === 'real-unreviewed' ? 'PRACTICE / PREVIEW RANKINGS' : 'DAILY COURSE';
+  const lines = [`WORD GOLF · ${course.date}`, label];
+  course.holes.forEach((hole, index) => {
+    const state = states[hole.id];
+    let result = 'Not finished';
+    if (state?.status === 'solved') result = `Holed · ${scoreLabel(state.score, hole.par)} (${state.score}/${hole.par})`;
+    if (state?.status === 'capped') result = `Capped (${state.score}/${hole.par})`;
+    lines.push(`H${index + 1}  ${result}`);
+  });
+  const total = roundScore(course, states);
+  lines.push(total ? `${total.strokes} strokes · ${relativeScore(total.relative)}` : 'Course incomplete');
+  if (url) lines.push(url);
   return lines.join('\n');
 }
