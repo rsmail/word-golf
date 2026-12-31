@@ -1,8 +1,8 @@
 import http from 'node:http';
-import { readFileSync, statSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { resolve, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { getCourse, score, reveal } from './lib/puzzles.js';
+import { getCourse, score, reveal, requestHint } from './lib/puzzles.js';
 import { normalize, validate } from './lib/game.js';
 const PORT=Number(process.env.PORT)||3000;
 const WEB=resolve(process.cwd(),'public');
@@ -11,7 +11,16 @@ const json=(res,status,body)=>{res.writeHead(status,{'Content-Type':'application
 const failure=(res,status,code,message)=>json(res,status,{accepted:false,error:code,message});
 const today=()=>new Date().toISOString().slice(0,10);
 const isValidCourse=id=>{if(typeof id!=='string'||id.length>100)return false;const date=id.match(/^(?:demo|daily)-(\d{4}-\d{2}-\d{2})-/)?.[1];return date?getCourse(date)?.courseId===id:false;};
-async function body(req){let raw='';for await(const chunk of req){raw+=chunk;if(raw.length>2048)throw new Error('TOO_LARGE');}return JSON.parse(raw);}
+async function body(req, limit) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req.iterator({destroyOnReturn: false})) {
+    size += chunk.length;
+    if (size > limit) throw new Error('TOO_LARGE');
+    chunks.push(chunk);
+  }
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+}
 function sameOrigin(req){const origin=req.headers.origin;if(!origin)return true;try{const u=new URL(origin);return u.host===req.headers.host && ['http:','https:'].includes(u.protocol);}catch{return false;}}
 export function handler(req,res){
   res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');
@@ -21,13 +30,19 @@ export function handler(req,res){
     let course;try{course=getCourse(date);}catch{}
     return course?json(res,200,course):failure(res,404,'COURSE_UNAVAILABLE','No course is available for this date.');
   }
-  if(req.method==='POST'&&['/api/guess','/api/reveal'].includes(url.pathname)){
+  if(req.method==='POST'&&['/api/guess','/api/reveal','/api/hint'].includes(url.pathname)){
     if(!sameOrigin(req))return failure(res,403,'FORBIDDEN','Request origin was not accepted.');
-    return body(req).then(data=>{
+    const buyingHint = url.pathname === '/api/hint';
+    return body(req, buyingHint ? 128 * 1024 : 2048).then(data=>{
       if(!data || !isValidCourse(data.courseId))return failure(res,404,'COURSE_UNAVAILABLE','Unknown course.');
       const current=getCourse(data.courseId.match(/^(?:demo|daily)-(\d{4}-\d{2}-\d{2})-/)[1]);
-      if(!current.holes.some(h=>h.id===data.holeId))return failure(res,404,'UNKNOWN_HOLE','Unknown hole.');
+      const meta = current.holes.find(hole => hole.id === data.holeId);
+      if(!meta)return failure(res,404,'UNKNOWN_HOLE','Unknown hole.');
       if(url.pathname==='/api/reveal')return json(res,200,{target:reveal(data.courseId,data.holeId)});
+      if (buyingHint) {
+        const hint = requestHint(meta, data);
+        return hint ? json(res, 200, hint) : failure(res, 400, 'HINT_UNAVAILABLE', 'That Caddie Hint is unavailable.');
+      }
       const word=normalize(data.word);
       if(validate(data.word))return failure(res,400,'INVALID_WORD','Enter one word using letters A–Z (no spaces or hyphens).');
       const result=score(data.courseId,data.holeId,word);

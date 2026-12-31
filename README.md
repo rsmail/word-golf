@@ -18,10 +18,10 @@ Open **http://localhost:3000** on a browser on your computer. Use `npm run dev` 
 ## What works
 
 - Three playable local-demo holes with free tee word, hint, par, unique valid guesses, deterministic yards, closer/farther movement, best guess, and shot history.
-- Exact-match sink, hole-in-one/birdie/eagle/etc., DNF give-up confirmation and 100-stroke automatic DNF.
+- Sequential holes, exact-match scoring, automatic caps, confirmed pickup at the maximum, and optional progressive Caddie Hints for one stroke each after par.
 - Responsive SVG fairway with a radius tied mathematically to the displayed scoring distance. Decorative rough and hazards have no arbitrary penalties.
 - No-login browser localStorage per course/date/scoring version, guard against malformed saved state, and stable UTC course date. An in-progress old date can continue past midnight and switch to today manually.
-- Three-hole overview, cumulative score only if all holes solved, spoiler-free sharing via native share/clipboard fallback.
+- Three-hole overview, cumulative score after all three holes end, spoiler-free sharing via native share/clipboard fallback.
 - Server-only answers and ranking arrays, no-store APIs, input limits, same-origin validation, reduced motion, live text feedback, and keyboard form entry.
 
 ## Tests
@@ -50,15 +50,17 @@ For a **local review only**, launch ranked candidates using `WORD_LINKS_DATA=dat
 
 ## Design choices
 
-No production package registry was available in the coding environment, so the first vertical slice uses the **Node standard library + native HTML/CSS/SVG + browser ES modules** instead of Next.js. The API and data seams are deliberately simple and can migrate to Next.js later. This avoids a half-installed or non-runnable scaffold. The server only serves four static assets (`index.html`, `styles.css`, `app.js`, `game.js`, `favicon.svg`). Rank arrays, target words and data files remain server-only and should be private when published. A determined person can enumerate `/api/guess` or call `/api/reveal`; scores are casual, **not anti-cheat verified**.
+No production package registry was available in the coding environment, so the first vertical slice uses the **Node standard library + native HTML/CSS/SVG + browser ES modules** instead of Next.js. The API and data seams are deliberately simple and can migrate to Next.js later. This avoids a half-installed or non-runnable scaffold. The server serves an allowlist of frontend assets. Rank arrays, target words and data files remain server-only and should be private when published. A determined person can enumerate `/api/guess` or call `/api/reveal`; scores are casual, **not anti-cheat verified**.
 
 Yards for vocabulary rank `r`: `0` for the exact target, otherwise `1 + 349 * ln(r) / ln(V−1)` for `V>2`. Sorted ranks are cosine similarities from offline normalized vectors. The white ball's SVG position always maps **the same yardage to the same spot** on a fixed vertical ray; it never misleadingly suggests semantic categories on a 2D map.
 
 ## Product decisions under discussion
 
-The owner has chosen sequential play for the three-hole daily course and a future calibratable per-hole stroke maximum (ADR 0004). **These are not yet implemented in this prototype**: current fixture mode permits switching holes freely, and ending a hole without the exact word is DNF. The owner has chosen a **numerical capped score** for unsolved holes at their maximum (ADR 0005), so three terminal holes can produce a numerical daily total. **This has not yet been implemented**; the maximum itself requires calibration, and voluntary early pickup has been accepted (ADR 0006). The owner also wants **optional progressive Caddie Hints after reaching par**, with **each additional, increasingly informative hint costing +1 score** (ADR 0007). The maximum number of hints, cap interaction, and exact eligibility wording remain open; none of this hint feature is implemented.
+The fixture uses provisional pars of 4, 3 and 5, caps of 9, 8 and 10, and two paid hints per hole. Each hole can supply its own `maxScore` and ordered `extraHints`. The default `reserve-shot` policy keeps a stroke available for a guess. The alternative `end-hole` policy lets the player spend their last stroke on a clue and ends the hole at the cap. The hint count, cap interaction and score limits await playtesting. Bump `rulesVersion` if golf rules change on a course.
 
-The owner has also confirmed that the **current ball tracks the latest accepted guess** while a clearly visible **best guess and distance** remain available to guide subsequent shots (ADR 0008). The prototype has basic best-guess tracking. The owner is concerned that backward ball movement may feel like losing all progress, and explicitly deferred any redesign until the game can be playtested with real semantic scores. Preserve the mechanic and best-guess display for now; assess the experience before changing it (ADR 0008).
+Each round includes Holed and Capped results at their numerical scores. Pickup preserves the actual guesses and hint penalties. The latest guess controls the ball position and the best guess remains visible in the shot history. A handicap-like index awaits calibration.
+
+Progress uses `word-links:progress:v2`. Compatible v1 shots and solves are replayed under the new rules. Legacy DNF results and histories that conflict with the new cap stay in v1 and start fresh in v2. Hint retries return the same clue, and the client charges each index once. Browser-held progress is editable by the player and suitable for casual play.
 
 ## Remaining release gates
 
