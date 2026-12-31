@@ -21,3 +21,12 @@ Open a **new chat inside the WordGolf Project**, name it as above, and paste the
 - Avoid concurrent uncoordinated changes to shared files, especially `lib/game.js` and `server.js`.
 - At every handoff: link PR/commit, list modified files, actual test commands/results, screenshots/performance where relevant, remaining risks, and owner decisions needed.
 - The current game is a **synthetic fixture prototype**, not yet a real NLP or validated production release. Keep real answer/rank assets out of public Git history.
+
+## GitHub tracking issues
+
+These are persistent engineering issue threads, not ChatGPT conversations:
+
+- [#1 — Gameplay reliability](https://github.com/rsmail/word-golf/issues/1)
+- [#2 — Real NLP scoring](https://github.com/rsmail/word-golf/issues/2)
+- [#3 — Golf rules and Caddie Hints](https://github.com/rsmail/word-golf/issues/3)
+- [#4 — Daily challenges and launch](https://github.com/rsmail/word-golf/issues/4)
