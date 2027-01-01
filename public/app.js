@@ -3,10 +3,13 @@ import {
   recover, relativeScore, roundScore, scoreLabel, shareText, validate
 } from './game.js';
 import {landing, zone} from './game.js';
+import {isRecord, msUntilNextUtcDay, recoverCourse, resumeCourse, shareScorecard, utcDate as today} from './daily.js';
 const $ = id => document.getElementById(id);
 
 function renderCourse(hole, state) {
-  $('courseDate').textContent = `${course.date} · ${course.mode === 'synthetic-fixture' ? 'PRACTICE COURSE' : 'DAILY COURSE'}`;
+  const label = course.mode === 'synthetic-fixture' ? 'Practice · Synthetic scores'
+    : course.mode === 'real-unreviewed' ? 'Practice · Preview rankings' : 'Daily course';
+  $('courseDate').textContent = `${course.date} · ${label}`;
   $('holeTitle').innerHTML = `Hole ${String(hole.number).padStart(2, '0')} <span>/ ${String(course.holes.length).padStart(2, '0')}</span>`;
   $('parPill').textContent = `PAR ${hole.par}`;
   $('zone').textContent = state.status === 'solved' ? 'IN THE CUP!' : state.status === 'capped' ? 'HOLE ENDED' :
@@ -24,7 +27,7 @@ function renderCourse(hole, state) {
 
 const STORAGE = 'word-links:progress:v2';
 const LEGACY_STORAGE = 'word-links:progress:v1';
-const today = () => new Date().toISOString().slice(0, 10);
+const LAST_COURSE = 'word-links:last-course:v1';
 let course, states, selected = 0, pending = false, session = 0;
 const meta = () => course.holes[selected];
 const current = () => states[meta().id];
@@ -51,7 +54,7 @@ async function api(path, body) {
 function getSaved(key) {
   try {
     const saved = JSON.parse(localStorage.getItem(key));
-    if (saved && typeof saved === 'object' && !Array.isArray(saved)) return saved;
+    if (isRecord(saved)) return saved;
   } catch {}
   return {};
 }
@@ -61,30 +64,37 @@ function persist() {
     const saved = getSaved(STORAGE);
     saved[course.courseId] = states;
     localStorage.setItem(STORAGE, JSON.stringify(saved));
+    localStorage.setItem(LAST_COURSE, course.courseId);
   } catch {
     setNotice('Progress could not be saved on this device.');
   }
 }
 
-async function loadCourse(date) {
+async function loadCourse(date, expectedCourseId) {
   const token = ++session;
   pending = true;
   render();
   setNotice('Loading course…');
   try {
-    const res = await fetch('/api/course?date=' + encodeURIComponent(date), {cache: 'no-store'});
-    if (!res.ok) throw Error('This date has no published course.');
-    const nextCourse = await res.json();
+    let res = await fetch('/api/course?date=' + encodeURIComponent(date), {cache: 'no-store'});
+    let nextCourse = res.ok ? await res.json() : null;
+    let notice = '';
+    if (expectedCourseId && (res.status === 404 || (res.ok && nextCourse.courseId !== expectedCourseId))) {
+      notice = 'Your saved course is unavailable in this version. Its progress is still saved on this device.';
+      res = await fetch('/api/course', {cache: 'no-store'});
+      nextCourse = res.ok ? await res.json() : null;
+    }
     if (token !== session) return;
+    if (!res.ok) throw Error(notice || (res.status === 404 ? 'There is no published course for this UTC date.' : 'Could not load the course. Try again.'));
     const saved = getSaved(STORAGE)[nextCourse.courseId];
     const legacy = saved === undefined;
     const stored = legacy ? getSaved(LEGACY_STORAGE)[nextCourse.courseId] : saved;
     course = nextCourse;
-    states = Object.fromEntries(course.holes.map(hole => [hole.id, recover(hole, stored?.[hole.id], {legacy})]));
+    states = recoverCourse(course, stored, recover, legacy);
     selected = activeHoleIndex(course, states);
     $('guessInput').value = '';
     render();
-    setNotice(course.mode === 'synthetic-fixture' ? 'DEVELOPMENT DEMO · Synthetic example scores' : '');
+    setNotice(notice);
     persist();
   } catch (err) {
     if (token === session) setNotice(err.message || 'Could not load the course.');
@@ -92,6 +102,7 @@ async function loadCourse(date) {
     if (token === session) {
       pending = false;
       render();
+      updateNewDay();
     }
   }
   if (token === session) revealIfNeeded();
@@ -153,8 +164,14 @@ function renderScorecard() {
     : 'Finish all three holes for a round score.';
   $('nextHole').hidden = selected >= unlocked;
   $('nextHole').disabled = pending;
-  $('today').hidden = course.date === today();
-  $('today').disabled = pending;
+  updateNewDay();
+}
+
+function updateNewDay() {
+  const button = $('today');
+  button.hidden = course ? course.date === today() : pending;
+  button.disabled = pending;
+  button.textContent = course ? "Switch to today's course" : 'Retry loading course';
 }
 
 function render() {
@@ -210,7 +227,7 @@ function selectHole(index) {
   if (pending || index < 0 || index > activeHoleIndex(course, states)) return;
   selected = index;
   $('guessInput').value = '';
-  window.scrollTo({top: 0, behavior: 'smooth'});
+
   render();
   revealIfNeeded();
 }
@@ -264,7 +281,11 @@ $('guessForm').addEventListener('submit', async event => {
     applyShot(state, hole, await api('guess', {...request, word})));
   if (updated) $('guessInput').value = '';
   if (current().status === 'playing') $('guessInput').focus();
-  if (updated && current().status === 'solved') showSolved(meta(), current());
+  if (updated && current().status === 'solved') {
+    const hole = meta();
+    const state = current();
+    showSolved(hole, state);
+  }
   if (updated) revealIfNeeded();
 });
 
@@ -312,6 +333,7 @@ $('giveUp').onclick = () => {
   modal('Pick up your ball?',
     `This scores the hole at its maximum of ${meta().maxScore} strokes and reveals the word.`,
     'Pick up', async () => {
+
       const updated = await runAction(async (hole, state) => pickup(state, hole));
       if (updated) revealIfNeeded();
     }, true);
@@ -340,24 +362,34 @@ $('buyHint').onclick = () => {
 $('share').onclick = async () => {
   if (!course) return;
   const message = shareText(course, states, location.origin);
-  try {
-    if (navigator.share) await navigator.share({text: message});
-    else if (navigator.clipboard) await navigator.clipboard.writeText(message);
-    else throw Error('No share service');
-    feedback('Scorecard shared or copied!', 'positive');
-  } catch (err) {
-    if (err.name !== 'AbortError') modal('Copy your scorecard', message, 'Close');
+  const result = await shareScorecard(navigator, message);
+  const status = $('shareStatus');
+  status.textContent = result === 'shared' ? 'Scorecard shared.' : result === 'copied' ? 'Scorecard copied.' : '';
+  if (result === 'manual' && !$('shareCopy').open) {
+    const text = $('shareCopyText');
+    text.value = message;
+    $('shareCopy').showModal();
+    text.focus();
+    text.select();
   }
 };
 
-$('today').onclick = () => loadCourse(today());
+$('today').onclick = () => {
 
-// Resume an unfinished course across UTC midnight, including between holes.
+  void loadCourse(today());
+};
+
 const saved = {...getSaved(LEGACY_STORAGE), ...getSaved(STORAGE)};
-const active = Object.keys(saved).filter(key => /^(demo|daily)-\d{4}-\d{2}-\d{2}-/.test(key)).sort().reverse()
-  .find(key => {
-    const holes = Object.values(saved[key] || {});
-    return holes.some(hole => hole?.status === 'playing') &&
-      holes.some(hole => hole?.history?.length > 0 || hole?.status === 'capped');
-  });
-loadCourse(active?.match(/^(?:demo|daily)-(\d{4}-\d{2}-\d{2})-/)?.[1] || today());
+let lastCourseId;
+try { lastCourseId = localStorage.getItem(LAST_COURSE); } catch {}
+const active = resumeCourse(saved, lastCourseId);
+loadCourse(active.date, active.courseId);
+
+let midnightTimer;
+function watchUtcMidnight() {
+  updateNewDay();
+  clearTimeout(midnightTimer);
+  midnightTimer = setTimeout(watchUtcMidnight, msUntilNextUtcDay());
+}
+document.addEventListener('visibilitychange', watchUtcMidnight);
+watchUtcMidnight();

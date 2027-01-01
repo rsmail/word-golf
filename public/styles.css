@@ -5,3 +5,7 @@
 .answer { font-weight: 700; margin-block: 6px; }
 #modalText { white-space: pre-line; margin-block: 0 14px; }
 .hole-tab:disabled { cursor: default; opacity: .65; }
+
+#today { min-height: 44px; margin-block-end: 12px; }
+#shareStatus:empty { display: none; }
+#shareCopyText { box-sizing: border-box; width: 100%; margin-block-end: 8px; padding: 8px; font: inherit; }

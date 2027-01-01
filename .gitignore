@@ -8,3 +8,4 @@ __pycache__/
 *.txt.gz
 data/generated/*
 !data/generated/.gitkeep
+data/puzzle-bank/private/
