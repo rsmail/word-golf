@@ -62,6 +62,10 @@ Each round includes Holed and Capped results at their numerical scores. Pickup p
 
 Progress uses `word-links:progress:v2`. Compatible v1 shots and solves are replayed under the new rules. Legacy DNF results and histories that conflict with the new cap stay in v1 and start fresh in v2. Hint retries return the same clue, and the client charges each index once. Browser-held progress is editable by the player and suitable for casual play.
 
+## Daily scheduling and release
+
+The fixture runs in practice mode. See [the daily release guide](docs/DAILY_RELEASE.md) for the private reviewed-bank format, UTC availability, verification and rollback.
+
 ## Remaining release gates
 
 - Generate real GloVe rankings from a verified, pinned data release, record its SHA-256 and complete license review.
